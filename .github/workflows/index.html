@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TapCat - Тапалка</title>
+    <script src="https://telegram.org/js/telegram-web-app.js?59"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            transition: all 0.3s ease; overflow: hidden; height: 100vh; 
+        }
+        #coins { 
+            position: fixed; top: 20px; left: 50%; transform: translateX(-50%); 
+            font-size: 48px; font-weight: bold; text-shadow: 2px 2px 4px rgba(0,0,0,0.5); z-index: 10;
+        }
+        #tap { 
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            width: 300px; height: 300px; border-radius: 50%; 
+            display: flex; align-items: center; justify-content: center;
+            font-size: 200px; cursor: pointer; transition: transform 0.1s; z-index: 5;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.3); 
+        }
+        #tap:active { transform: translate(-50%, -50%) scale(0.95); }
+        #upgrades { 
+            position: fixed; bottom: 100px; left: 20px; right: 20px; 
+            display: flex; flex-direction: column; gap: 15px; z-index: 10;
+        }
+        .upgrade { 
+            background: rgba(255,255,255,0.9); border-radius: 15px; padding: 15px; 
+            display: flex; justify-content: space-between; align-items: center;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.2); backdrop-filter: blur(10px);
+        }
+        .upgrade.afford { background: rgba(0,255,0,0.2); }
+        .upgrade button { 
+            background: #007AFF; color: white; border: none; padding: 10px 20px; 
+            border-radius: 10px; font-weight: bold; cursor: pointer; min-width: 80px;
+        }
+        .upgrade button:disabled { background: #ccc; cursor: not-allowed; }
+        .tap-anim { animation: bounce 0.6s ease-out; }
+        @keyframes bounce { 0%, 100% { transform: translate(-50%, -50%) scale(1); } 50% { transform: translate(-50%, -50%) scale(1.2); } }
+        @media (max-width: 600px) { #tap { width: 250px; height: 250px; font-size: 160px; } #coins { font-size: 36px; } }
+    </style>
+</head>
+<body>
+    <div id="coins">0</div>
+    <div id="tap" onclick="tap()">🐱</div>
+    <div id="upgrades"></div>
+
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.expand();
+        tg.ready();
+        tg.MainButton.setText('Поделиться рекордом').onClick(shareScore).show();
+
+        const haptic = tg.HapticFeedback;
+        let coins = 0, autoPerSec = 0, mult = 1;
+        const upgrades = [
+            { id: 'auto', name: 'Автокликер', baseCost: 50, owned: 0, inc: 1 },
+            { id: 'mult', name: 'Множитель x2', baseCost: 200, owned: 0, inc: 2 }
+        ];
+
+        function updateTheme() {
+            const params = tg.themeParams;
+            document.body.style.background = params.bg_color;
+            document.getElementById('coins').style.color = params.text_color;
+            document.querySelectorAll('.upgrade').forEach(el => {
+                el.style.background = params.secondary_bg_color || 'rgba(255,255,255,0.9)';
+                el.style.color = params.text_color;
+            });
+            document.getElementById('tap').style.background = params.button_color || '#007AFF';
+            document.getElementById('tap').style.color = params.button_text_color || 'white';
+        }
+        tg.onEvent('themeChanged', updateTheme);
+        updateTheme();
+
+        function loadGame() {
+            tg.CloudStorage.getItem('tapcat_save', (err, value) => {
+                if (!err && value) {
+                    const data = JSON.parse(value);
+                    coins = data.coins || 0;
+                    upgrades[0].owned = data.auto || 0;
+                    upgrades[1].owned = data.mult || 0;
+                    autoPerSec = upgrades[0].owned * 1;
+                    mult = Math.pow(2, upgrades[1].owned);
+                }
+                updateDisplay();
+                gameLoop();
+            });
+        }
+
+        function saveGame() {
+            const data = {
+                coins,
+                auto: upgrades[0].owned,
+                mult: upgrades[1].owned,
+                timestamp: Date.now()
+            };
+            tg.CloudStorage.setItem('tapcat_save', JSON.stringify(data));
+            tg.MainButton.showProgress(true);
+            setTimeout(() => tg.MainButton.showProgress(false), 1000);
+        }
+
+        function tap() {
+            coins += mult;
+            haptic.impactOccurred('light');
+            document.getElementById('tap').classList.add('tap-anim');
+            setTimeout(() => document.getElementById('tap').classList.remove('tap-anim'), 600);
+            updateDisplay();
+            saveGame();
+        }
+
+        function buyUpgrade(id) {
+            const upg = upgrades.find(u => u.id === id);
+            const cost = upg.baseCost * Math.pow(1.5, upg.owned);
+            if (coins >= cost) {
+                coins -= cost;
+                upg.owned++;
+                if (id === 'auto') autoPerSec += upg.inc;
+                else mult *= upg.inc;
+                haptic.notificationOccurred('success');
+                updateDisplay();
+                saveGame();
+            } else {
+                haptic.notificationOccurred('error');
+            }
+        }
+
+        function updateDisplay() {
+            document.getElementById('coins').textContent = Math.floor(coins).toLocaleString();
+            const upsEl = document.getElementById('upgrades');
+            upsEl.innerHTML = upgrades.map(upg => {
+                const cost = Math.floor(upg.baseCost * Math.pow(1.5, upg.owned)).toLocaleString();
+                const canAfford = coins >= cost;
+                const ownedText = upg.owned > 0 ? ` (Уровень ${upg.owned})` : '';
+                const effect = upg.id === 'auto' ? `+${upg.inc}/сек` : `x${Math.pow(2, upg.owned + 1)}`;
+                return `
+                    <div class="upgrade ${canAfford ? 'afford' : ''}">
+                        <div>
+                            <div style="font-weight: bold;">${upg.name}${ownedText}</div>
+                            <div style="font-size: 14px; opacity: 0.8;">${effect} | Стоимость: ${cost} 🪙</div>
+                        </div>
+                        <button onclick="buyUpgrade('${upg.id}')" ${!canAfford ? 'disabled' : ''}>
+                            Купить
+                        </button>
+                    </div>
+                `;
+            }).join('');
+            updateTheme(); // Re-apply theme to new elements
+        }
+
+        function shareScore() {
+            tg.openTelegramLink(`https://t.me/share/url?url=https://t.me/${tg.initDataUnsafe.user.username || 'yourbot'}&text=Я набил ${Math.floor(coins).toLocaleString()} монет в TapCat! Твой рекорд? 🐱💰`);
+            haptic.notificationOccurred('success');
+        }
+
+        let lastTime = 0;
+        function gameLoop(currentTime = 0) {
+            const delta = (currentTime - lastTime) / 1000;
+            coins += autoPerSec * delta;
+            lastTime = currentTime;
+            updateDisplay();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Auto-save every 30 sec
+        setInterval(saveGame, 30000);
+
+        // Init
+        loadGame();
+        tg.MainButton.setParams({ color: tg.themeParams.button_color, text_color: tg.themeParams.button_text_color });
+    </script>
+</body>
+</html>
